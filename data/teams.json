@@ -1,0 +1,114 @@
+{
+  "snapshot_date": "2026-07-28",
+  "source": "synthetic sample data for the Creative Cloud Deployment Toolkit",
+  "teams": [
+    {
+      "team_name": "Core Imaging Pipeline",
+      "org": "Photoshop",
+      "engineers_count": 24,
+      "cursor_seats_active": 22,
+      "weekly_agent_runs": 640,
+      "avg_pr_cycle_time_hours": 18.4,
+      "last_active_date": "2026-07-28"
+    },
+    {
+      "team_name": "Neural Filters",
+      "org": "Photoshop",
+      "engineers_count": 16,
+      "cursor_seats_active": 13,
+      "weekly_agent_runs": 295,
+      "avg_pr_cycle_time_hours": 21.5,
+      "last_active_date": "2026-07-27"
+    },
+    {
+      "team_name": "Camera Raw",
+      "org": "Photoshop",
+      "engineers_count": 12,
+      "cursor_seats_active": 5,
+      "weekly_agent_runs": 48,
+      "avg_pr_cycle_time_hours": 34.2,
+      "last_active_date": "2026-07-21"
+    },
+    {
+      "team_name": "Vector Engine",
+      "org": "Illustrator",
+      "engineers_count": 19,
+      "cursor_seats_active": 17,
+      "weekly_agent_runs": 430,
+      "avg_pr_cycle_time_hours": 20.1,
+      "last_active_date": "2026-07-28"
+    },
+    {
+      "team_name": "Typography and Fonts",
+      "org": "Illustrator",
+      "engineers_count": 11,
+      "cursor_seats_active": 7,
+      "weekly_agent_runs": 118,
+      "avg_pr_cycle_time_hours": 27.8,
+      "last_active_date": "2026-07-26"
+    },
+    {
+      "team_name": "Illustrator on iPad",
+      "org": "Illustrator",
+      "engineers_count": 9,
+      "cursor_seats_active": 2,
+      "weekly_agent_runs": 11,
+      "avg_pr_cycle_time_hours": 41.6,
+      "last_active_date": "2026-07-08"
+    },
+    {
+      "team_name": "Document Cloud Services",
+      "org": "Acrobat",
+      "engineers_count": 27,
+      "cursor_seats_active": 24,
+      "weekly_agent_runs": 690,
+      "avg_pr_cycle_time_hours": 16.9,
+      "last_active_date": "2026-07-28"
+    },
+    {
+      "team_name": "PDF Rendering Core",
+      "org": "Acrobat",
+      "engineers_count": 15,
+      "cursor_seats_active": 11,
+      "weekly_agent_runs": 205,
+      "avg_pr_cycle_time_hours": 23.4,
+      "last_active_date": "2026-07-27"
+    },
+    {
+      "team_name": "E-Signature Platform",
+      "org": "Acrobat",
+      "engineers_count": 14,
+      "cursor_seats_active": 6,
+      "weekly_agent_runs": 62,
+      "avg_pr_cycle_time_hours": 31.0,
+      "last_active_date": "2026-07-17"
+    },
+    {
+      "team_name": "Timeline Rendering",
+      "org": "Premiere Pro",
+      "engineers_count": 21,
+      "cursor_seats_active": 15,
+      "weekly_agent_runs": 340,
+      "avg_pr_cycle_time_hours": 22.7,
+      "last_active_date": "2026-07-27"
+    },
+    {
+      "team_name": "Audio Engineering",
+      "org": "Premiere Pro",
+      "engineers_count": 10,
+      "cursor_seats_active": 4,
+      "weekly_agent_runs": 34,
+      "avg_pr_cycle_time_hours": 29.8,
+      "last_active_date": "2026-07-23"
+    },
+    {
+      "team_name": "Motion Graphics Templates",
+      "org": "Premiere Pro",
+      "engineers_count": 8,
+      "cursor_seats_active": 1,
+      "weekly_agent_runs": 3,
+      "avg_pr_cycle_time_hours": 46.2,
+      "last_active_date": "2026-06-30"
+    }
+  ]
+}
