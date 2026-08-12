@@ -10,10 +10,11 @@ from __future__ import annotations
 import html
 import json
 from datetime import date, datetime
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import List, Optional, Sequence
-from urllib.parse import urlparse
+from typing import List, Optional, Sequence, Tuple
+from urllib.parse import parse_qs, urlparse
 
 import health
 from health import (
@@ -31,9 +32,66 @@ from health import (
 PAGE_TITLE = "Cursor Adoption Health"
 SUBTITLE = "Creative Cloud engineering teams"
 
+THEME_COOKIE = "theme"
+THEME_LIGHT = "light"
+THEME_MEDIUM = "medium"
+THEME_DARK = "dark"
+DEFAULT_THEME = THEME_DARK
+THEMES = (THEME_LIGHT, THEME_MEDIUM, THEME_DARK)
+THEME_LABELS = {
+    THEME_LIGHT: "Light",
+    THEME_MEDIUM: "Medium",
+    THEME_DARK: "Dark",
+}
+THEME_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
+
+
+def parse_theme(value: Optional[str]) -> str:
+    """Return ``light``, ``medium``, or ``dark``; unknown values fall back to dark."""
+    if value is None:
+        return DEFAULT_THEME
+    normalized = value.strip().lower()
+    aliases = {
+        THEME_LIGHT: THEME_LIGHT,
+        "light-mode": THEME_LIGHT,
+        THEME_MEDIUM: THEME_MEDIUM,
+        "medium-mode": THEME_MEDIUM,
+        "dim": THEME_MEDIUM,
+        THEME_DARK: THEME_DARK,
+        "dark-mode": THEME_DARK,
+    }
+    return aliases.get(normalized, DEFAULT_THEME)
+
+
+def theme_from_cookie_header(header: Optional[str]) -> str:
+    """Read the color-scheme preference out of a Cookie header."""
+    if not header:
+        return DEFAULT_THEME
+    cookie = SimpleCookie()
+    try:
+        cookie.load(header)
+    except (CookieError, ValueError):
+        return DEFAULT_THEME
+    if THEME_COOKIE not in cookie:
+        return DEFAULT_THEME
+    return parse_theme(cookie[THEME_COOKIE].value)
+
+
+def theme_cookie_header(theme: str) -> str:
+    """Build a Set-Cookie value that persists the color scheme for a year."""
+    cookie = SimpleCookie()
+    cookie[THEME_COOKIE] = parse_theme(theme)
+    morsel = cookie[THEME_COOKIE]
+    morsel["path"] = "/"
+    morsel["max-age"] = str(THEME_COOKIE_MAX_AGE)
+    morsel["samesite"] = "Lax"
+    return morsel.OutputString()
+
+
 # Kept out of any ``.format`` call so the CSS braces need no escaping.
 CSS = """
-:root {
+:root,
+html.theme-dark {
   --bg: #0d1117;
   --panel: #161b22;
   --panel-2: #1c2129;
@@ -44,6 +102,39 @@ CSS = """
   --healthy: #3fb950;
   --watch: #d29922;
   --at-risk: #f85149;
+  --bar-track: rgba(255, 255, 255, 0.08);
+  --scheme-active-text: #ffffff;
+  color-scheme: dark;
+}
+html.theme-medium {
+  --bg: #22272e;
+  --panel: #2d333b;
+  --panel-2: #373e47;
+  --border: #444c56;
+  --text: #adbac7;
+  --muted: #768390;
+  --accent: #539bf5;
+  --healthy: #57ab5a;
+  --watch: #c69026;
+  --at-risk: #e5534b;
+  --bar-track: rgba(255, 255, 255, 0.10);
+  --scheme-active-text: #ffffff;
+  color-scheme: dark;
+}
+html.theme-light {
+  --bg: #ffffff;
+  --panel: #f6f8fa;
+  --panel-2: #ffffff;
+  --border: #d0d7de;
+  --text: #1f2328;
+  --muted: #656d76;
+  --accent: #0969da;
+  --healthy: #1a7f37;
+  --watch: #9a6700;
+  --at-risk: #cf222e;
+  --bar-track: rgba(31, 35, 40, 0.12);
+  --scheme-active-text: #ffffff;
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 body {
@@ -57,9 +148,63 @@ body {
 .wrap { max-width: 1200px; margin: 0 auto; padding: 36px 24px 72px; }
 a { color: var(--accent); }
 
+header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.titleblock { min-width: 0; }
 h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
 .sub { color: var(--muted); font-size: 13px; }
 .sub b { color: var(--text); font-weight: 600; }
+
+.scheme {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  margin-left: auto;
+}
+.scheme-label {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.scheme-options {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.scheme-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  cursor: pointer;
+  border-right: 1px solid var(--border);
+}
+.scheme-btn:last-child { border-right: 0; }
+.scheme-btn.is-active {
+  background: var(--accent);
+  color: var(--scheme-active-text);
+}
+.scheme-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  z-index: 1;
+}
 
 .kpis {
   display: grid;
@@ -87,7 +232,7 @@ h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em
 }
 .kpi .foot { color: var(--muted); font-size: 12px; margin-top: 4px; }
 
-.bar { background: rgba(255, 255, 255, 0.08); border-radius: 999px; height: 8px; overflow: hidden; }
+.bar { background: var(--bar-track); border-radius: 999px; height: 8px; overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .bar.sm { height: 5px; }
 .kpi .bar { margin-top: 10px; }
@@ -181,6 +326,7 @@ footer code { color: var(--text); }
 @media (max-width: 560px) {
   .teams { grid-template-columns: 1fr; }
   .wrap { padding: 24px 16px 48px; }
+  .scheme { margin-left: 0; }
 }
 """
 
@@ -418,10 +564,61 @@ def _render_orgs(results: Sequence[TeamHealth]) -> str:
     return "".join(sections)
 
 
+def _render_scheme_switcher(theme: str) -> str:
+    """Segmented Light / Medium / Dark control for the top-right of the header."""
+    buttons: List[str] = []
+    for value in THEMES:
+        selected = value == theme
+        buttons.append(
+            '<button type="submit" name="theme" value="{value}"'
+            ' class="{cls}" aria-pressed="{pressed}">{label}</button>'.format(
+                value=_esc(value),
+                cls="scheme-btn is-active" if selected else "scheme-btn",
+                pressed="true" if selected else "false",
+                label=_esc(THEME_LABELS[value]),
+            )
+        )
+    return (
+        '<form class="scheme" method="get" action="/" role="group" '
+        'aria-label="Color scheme">'
+        '<span class="scheme-label">Color scheme</span>'
+        '<div class="scheme-options">{buttons}</div>'
+        "</form>"
+    ).format(buttons="".join(buttons))
+
+
+def _html_document(title: str, inner: str, theme: str) -> str:
+    """Wrap page content in the shared self-contained document shell."""
+    theme = parse_theme(theme)
+    return "\n".join(
+        [
+            "<!DOCTYPE html>",
+            '<html lang="en" class="theme-{}">'.format(_esc(theme)),
+            "<head>",
+            '<meta charset="utf-8">',
+            '<meta name="viewport" content="width=device-width, initial-scale=1">',
+            "<title>{}</title>".format(_esc(title)),
+            "<style>",
+            CSS,
+            "</style>",
+            "</head>",
+            "<body>",
+            inner,
+            "</body>",
+            "</html>",
+            "",
+        ]
+    )
+
+
 def render_html(
-    results: Sequence[TeamHealth], as_of: date, data_path: Optional[Path] = None
+    results: Sequence[TeamHealth],
+    as_of: date,
+    data_path: Optional[Path] = None,
+    theme: str = DEFAULT_THEME,
 ) -> str:
     """Build the complete dashboard page as a single self-contained document."""
+    theme = parse_theme(theme)
     if results:
         body = "".join(
             [
@@ -450,62 +647,40 @@ def render_html(
         )
     )
 
-    return "\n".join(
+    inner = "\n".join(
         [
-            "<!DOCTYPE html>",
-            '<html lang="en">',
-            "<head>",
-            '<meta charset="utf-8">',
-            '<meta name="viewport" content="width=device-width, initial-scale=1">',
-            "<title>{} - {}</title>".format(_esc(PAGE_TITLE), _esc(SUBTITLE)),
-            "<style>",
-            CSS,
-            "</style>",
-            "</head>",
-            "<body>",
             '<div class="wrap">',
             "<header>",
+            '<div class="titleblock">',
             "<h1>{}</h1>".format(_esc(PAGE_TITLE)),
             '<div class="sub">{} &middot; reference date <b>{}</b></div>'.format(
                 _esc(SUBTITLE), _esc(as_of.isoformat())
             ),
+            "</div>",
+            _render_scheme_switcher(theme),
             "</header>",
             body,
             footer,
             "</div>",
-            "</body>",
-            "</html>",
-            "",
         ]
+    )
+    return _html_document(
+        "{} - {}".format(PAGE_TITLE, SUBTITLE), inner, theme
     )
 
 
-def render_error_page(message: str) -> str:
+def render_error_page(message: str, theme: str = DEFAULT_THEME) -> str:
     """Surface a data problem in the browser instead of a blank 500."""
-    return "\n".join(
-        [
-            "<!DOCTYPE html>",
-            '<html lang="en">',
-            "<head>",
-            '<meta charset="utf-8">',
-            "<title>Data error - {}</title>".format(_esc(PAGE_TITLE)),
-            "<style>",
-            CSS,
-            "</style>",
-            "</head>",
-            "<body>",
-            '<div class="wrap">',
-            "<h1>Could not load the snapshot</h1>",
-            '<section class="panel alert"><h2>Data error</h2>'
-            "<p>{}</p>".format(_esc(message)),
-            '<p class="empty">Fix the snapshot file and reload this page.</p>'
-            "</section>",
-            "</div>",
-            "</body>",
-            "</html>",
-            "",
-        ]
+    inner = (
+        '<div class="wrap">'
+        "<h1>Could not load the snapshot</h1>"
+        '<section class="panel alert"><h2>Data error</h2>'
+        "<p>{}</p>".format(_esc(message))
+        + '<p class="empty">Fix the snapshot file and reload this page.</p>'
+        "</section>"
+        "</div>"
     )
+    return _html_document("Data error - {}".format(PAGE_TITLE), inner, theme)
 
 
 # --- Server ------------------------------------------------------------------
@@ -533,18 +708,37 @@ class DashboardHandler(BaseHTTPRequestHandler):
             teams = filter_by_org(teams, self.org)
         return evaluate(teams, self._as_of())
 
-    def _respond(self, status: int, body: str, content_type: str) -> None:
+    def _theme(self) -> Tuple[str, bool]:
+        """Return ``(theme, persist)``; ``persist`` is true when the query set it."""
+        query = parse_qs(urlparse(self.path).query)
+        values = query.get("theme") or []
+        if values:
+            return parse_theme(values[0]), True
+        return theme_from_cookie_header(self.headers.get("Cookie")), False
+
+    def _respond(
+        self,
+        status: int,
+        body: str,
+        content_type: str,
+        set_cookie: Optional[str] = None,
+    ) -> None:
         payload = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "{}; charset=utf-8".format(content_type))
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
+        if set_cookie:
+            self.send_header("Set-Cookie", set_cookie)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(payload)
 
     def do_GET(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
-        route = urlparse(self.path).path.rstrip("/") or "/"
+        parsed = urlparse(self.path)
+        route = parsed.path.rstrip("/") or "/"
+        theme, persist = self._theme()
+        cookie = theme_cookie_header(theme) if persist else None
 
         if route == "/healthz":
             self._respond(200, "ok\n", "text/plain")
@@ -563,7 +757,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     500, json.dumps({"error": message}, indent=2), "application/json"
                 )
             else:
-                self._respond(500, render_error_page(message), "text/html")
+                self._respond(
+                    500,
+                    render_error_page(message, theme=theme),
+                    "text/html",
+                    set_cookie=cookie,
+                )
             return
 
         if route == "/api/teams":
@@ -581,8 +780,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         else:
             self._respond(
                 200,
-                render_html(results, self._as_of(), self.data_path),
+                render_html(results, self._as_of(), self.data_path, theme=theme),
                 "text/html",
+                set_cookie=cookie,
             )
 
     def do_HEAD(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
