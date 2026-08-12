@@ -329,6 +329,8 @@ class TestSettingsPage(unittest.TestCase):
     def test_dashboard_links_to_settings(self):
         html = render_html(sample_results(), AS_OF)
         self.assertIn('href="/settings"', html)
+        self.assertIn("nav-settings", html)
+        self.assertIn("Open settings", html)
 
     def test_render_html_applies_the_requested_theme(self):
         light = render_html(sample_results(), AS_OF, theme=THEME_LIGHT)

@@ -165,11 +165,26 @@ header {
   flex-wrap: wrap;
   margin-bottom: 8px;
 }
-.nav { display: flex; gap: 16px; font-size: 13px; padding-top: 4px; }
-.nav a[aria-current="page"] {
+.nav { display: flex; align-items: center; gap: 8px; padding-top: 2px; }
+.nav a {
+  display: inline-block;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
   color: var(--text);
-  font-weight: 600;
   text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+.nav a.nav-settings {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.nav a[aria-current="page"] {
+  background: var(--panel-2);
+  color: var(--text);
 }
 
 .settings-form { display: grid; gap: 14px; max-width: 420px; }
@@ -324,16 +339,19 @@ def _esc(value: object) -> str:
 
 
 def _nav(current_path: str) -> str:
-    items = (("/", "Dashboard"), ("/settings", "Settings"))
+    items = (("/", "Dashboard", ""), ("/settings", "Settings", " nav-settings"))
     links = []
-    for href, label in items:
-        if href == current_path:
-            links.append(
-                '<a href="{}" aria-current="page">{}</a>'.format(href, _esc(label))
+    for href, label, extra_class in items:
+        current = ' aria-current="page"' if href == current_path else ""
+        links.append(
+            '<a class="nav-link{extra}" href="{href}"{current}>{label}</a>'.format(
+                extra=extra_class,
+                href=href,
+                current=current,
+                label=_esc(label),
             )
-        else:
-            links.append('<a href="{}">{}</a>'.format(href, _esc(label)))
-    return '<nav class="nav">{}</nav>'.format("".join(links))
+        )
+    return '<nav class="nav" aria-label="Main">{}</nav>'.format("".join(links))
 
 
 def _header(heading: str, subtitle_html: str, current_path: str) -> str:
@@ -632,7 +650,8 @@ def render_html(
         "<footer>Reference date <b>{as_of}</b>. Source <code>{source}</code>. "
         "Scored at {generated} with weights {activation:.0%} activation / "
         "{usage:.0%} usage / {recency:.0%} recency; healthy at {healthy:.0f}+, "
-        "watch from {watch:.0f}. Synthetic sample data.</footer>".format(
+        "watch from {watch:.0f}. Synthetic sample data. "
+        '<a href="/settings">Open settings</a> to change dark mode.</footer>'.format(
             as_of=_esc(as_of.isoformat()),
             source=source,
             generated=_esc(datetime.now().strftime("%Y-%m-%d %H:%M")),
