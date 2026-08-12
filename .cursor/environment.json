@@ -1,0 +1,17 @@
+{
+  "name": "Creative Cloud Deployment Toolkit",
+  "install": "python3 --version && python3 -m compileall -q main.py health.py report.py dashboard.py tests",
+  "terminals": [
+    {
+      "name": "dashboard",
+      "command": "python3 main.py --serve --host 127.0.0.1 --port 8000",
+      "description": "Cursor adoption health web dashboard at http://127.0.0.1:8000 (re-reads data/teams.json per request)."
+    }
+  ],
+  "ports": [
+    {
+      "name": "dashboard",
+      "port": 8000
+    }
+  ]
+}
