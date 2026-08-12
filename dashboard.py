@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlparse
 import health
 from health import (
     HealthStatus,
+    PrCyclePoint,
     TeamHealth,
     evaluate,
     filter_by_org,
@@ -27,6 +28,7 @@ from health import (
     mean_score,
     partition_by_status,
     summarize,
+    summarize_pr_cycle,
 )
 
 PAGE_TITLE = "Cursor Adoption Health"
@@ -264,6 +266,50 @@ h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em
 .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.07em;
             color: var(--muted); margin: 0 0 14px; font-weight: 600; }
 
+.cycle {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) 1fr;
+  gap: 8px 32px;
+  align-items: center;
+}
+.cycle-stat .label {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.cycle-stat .value {
+  font-size: 25px;
+  font-weight: 600;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.cycle-stat .value.healthy { color: var(--healthy); }
+.cycle-stat .value.watch { color: var(--watch); }
+.cycle-stat .foot { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.cycle-mix { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.cycle-chart { min-width: 0; }
+.cycle-chart svg { width: 100%; height: auto; display: block; }
+.cycle-area { fill: var(--accent); fill-opacity: 0.14; }
+.cycle-line { fill: none; stroke: var(--accent); stroke-width: 2.25;
+              stroke-linejoin: round; stroke-linecap: round; }
+.cycle-dot { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
+.cycle-target { stroke: var(--watch); stroke-width: 1; stroke-dasharray: 4 3; }
+.cycle-grid { stroke: var(--border); stroke-width: 1; }
+.cycle-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.cycle-axis span { flex: 1; text-align: center; }
+.cycle-axis span:first-child { text-align: left; }
+.cycle-axis span:last-child { text-align: right; }
+.cycle-caption { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+
 .alert-row { border-top: 1px solid var(--border); padding: 14px 0 4px; }
 .alert-row:first-of-type { border-top: 0; padding-top: 0; }
 .alert-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
@@ -327,6 +373,7 @@ footer code { color: var(--text); }
   .teams { grid-template-columns: 1fr; }
   .wrap { padding: 24px 16px 48px; }
   .scheme { margin-left: 0; }
+  .cycle { grid-template-columns: 1fr; }
 }
 """
 
@@ -404,6 +451,151 @@ def _render_kpis(results: Sequence[TeamHealth]) -> str:
                 _kpi("Mean score", "{:.1f}".format(fleet.mean_score), extra=mix),
             ]
         )
+    )
+
+
+def _week_label(day: date) -> str:
+    return "{} {}".format(day.strftime("%b"), day.day)
+
+
+def _render_cycle_chart(trend: Sequence[PrCyclePoint], target: float) -> str:
+    """Inline SVG sparkline. No xmlns, so the page stays free of http:// URLs."""
+    if len(trend) < 2:
+        return (
+            '<p class="empty">Not enough weekly history to plot a trend. '
+            "Add <code>pr_cycle_weeks</code> on each team to fill the last "
+            "8 weeks.</p>"
+        )
+
+    width, height = 640, 148
+    pad_left, pad_right, pad_top, pad_bottom = 8, 8, 10, 10
+    plot_width = width - pad_left - pad_right
+    plot_height = height - pad_top - pad_bottom
+    values = [point.median_hours for point in trend]
+    low = min(min(values), target)
+    high = max(max(values), target)
+    span = high - low or 1.0
+    low -= span * 0.16
+    high += span * 0.16
+    span = high - low
+    last_index = len(values) - 1
+
+    def x_at(index: int) -> float:
+        return pad_left + (index / last_index) * plot_width
+
+    def y_at(hours: float) -> float:
+        return pad_top + (1.0 - (hours - low) / span) * plot_height
+
+    coords = [(x_at(index), y_at(hours)) for index, hours in enumerate(values)]
+    point_attr = " ".join("{:.1f},{:.1f}".format(x, y) for x, y in coords)
+    baseline = pad_top + plot_height
+    area = "M {x0:.1f},{base:.1f} L {line} L {xn:.1f},{base:.1f} Z".format(
+        x0=coords[0][0],
+        xn=coords[-1][0],
+        base=baseline,
+        line=" ".join("{:.1f},{:.1f}".format(x, y) for x, y in coords),
+    )
+    target_y = y_at(target)
+    dots = "".join(
+        '<circle class="cycle-dot" cx="{:.1f}" cy="{:.1f}" r="3.5"></circle>'.format(
+            x, y
+        )
+        for x, y in coords
+    )
+    axis = "".join(
+        "<span>{}</span>".format(_esc(_week_label(point.week_ending)))
+        for point in trend
+    )
+    return (
+        '<div class="cycle-chart" role="img" '
+        'aria-label="Median PR cycle time over the last 8 weeks">'
+        '<svg viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+        'focusable="false">'
+        '<line class="cycle-grid" x1="{left:.1f}" y1="{base:.1f}" '
+        'x2="{right:.1f}" y2="{base:.1f}"></line>'
+        '<line class="cycle-target" x1="{left:.1f}" y1="{ty:.1f}" '
+        'x2="{right:.1f}" y2="{ty:.1f}"></line>'
+        '<path class="cycle-area" d="{area}"></path>'
+        '<polyline class="cycle-line" points="{points}"></polyline>'
+        "{dots}"
+        "</svg>"
+        '<div class="cycle-axis">{axis}</div>'
+        '<p class="cycle-caption">Last 8 weeks. Dashed line is the '
+        "{target:.0f}h target.</p>"
+        "</div>"
+    ).format(
+        width=width,
+        height=height,
+        left=pad_left,
+        right=width - pad_right,
+        base=baseline,
+        ty=target_y,
+        area=area,
+        points=point_attr,
+        dots=dots,
+        axis=axis,
+        target=target,
+    )
+
+
+def _render_pr_cycle(results: Sequence[TeamHealth], as_of: date) -> str:
+    summary = summarize_pr_cycle(results, as_of)
+    over_target = summary.median_hours > summary.target_hours
+    value_class = "watch" if over_target else "healthy"
+    gap = abs(summary.median_hours - summary.target_hours)
+    if over_target:
+        band_label = "Above target"
+    elif gap < 0.05:
+        band_label = "On target"
+    else:
+        band_label = "Under target"
+
+    delta = summary.delta_hours
+    if delta is None:
+        delta_text = ""
+    elif abs(delta) < 0.05:
+        delta_text = "unchanged vs 8 weeks ago"
+    elif delta < 0:
+        delta_text = "{:.1f}h faster than 8 weeks ago".format(abs(delta))
+    else:
+        delta_text = "{:.1f}h slower than 8 weeks ago".format(delta)
+
+    mix = (
+        '<div class="cycle-mix">'
+        '<span class="pill {}">{}</span>'
+        '<span class="pill watch">{} of {} over {:.0f}h</span>'
+        "</div>"
+    ).format(
+        value_class,
+        _esc(band_label),
+        summary.above_target,
+        summary.team_count,
+        summary.target_hours,
+    )
+
+    foot = "from PR opened to merged"
+    if delta_text:
+        foot = "{} &middot; {}".format(foot, _esc(delta_text))
+
+    return (
+        '<section class="panel" id="pr-cycle-time">'
+        "<h2>PR cycle time</h2>"
+        '<div class="cycle">'
+        '<div class="cycle-stat">'
+        '<div class="label">Median hours</div>'
+        '<div class="value {cls}">{hours:.1f}h</div>'
+        '<div class="foot">{foot}</div>'
+        "{mix}"
+        "</div>"
+        "{chart}"
+        "</div>"
+        "</section>"
+    ).format(
+        cls=value_class,
+        hours=summary.median_hours,
+        foot=foot,
+        mix=mix,
+        chart=_render_cycle_chart(summary.trend, summary.target_hours),
     )
 
 
@@ -623,6 +815,7 @@ def render_html(
         body = "".join(
             [
                 _render_kpis(results),
+                _render_pr_cycle(results, as_of),
                 _render_attention(results),
                 _render_orgs(results),
             ]

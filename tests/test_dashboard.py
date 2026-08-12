@@ -92,7 +92,7 @@ class TestRenderHtml(unittest.TestCase):
         self.assertIn("</html>", self.html)
 
     def test_tags_are_balanced(self):
-        for tag in ("div", "section", "article", "ul", "form", "header"):
+        for tag in ("div", "section", "article", "ul", "form", "header", "svg"):
             self.assertEqual(
                 self.html.count("<{}".format(tag)),
                 self.html.count("</{}>".format(tag)),
@@ -158,6 +158,28 @@ class TestRenderHtml(unittest.TestCase):
                 'name="theme" value="{}" class="scheme-btn is-active"'.format(theme),
                 html,
             )
+
+    def test_pr_cycle_panel_shows_median_and_eight_week_trend(self):
+        self.assertIn('id="pr-cycle-time"', self.html)
+        self.assertIn("<h2>PR cycle time</h2>", self.html)
+        self.assertIn("Median hours", self.html)
+        self.assertIn("25.6h", self.html)
+        self.assertIn("from PR opened to merged", self.html)
+        self.assertIn("<polyline class=\"cycle-line\"", self.html)
+        self.assertIn("Jun 9", self.html)
+        self.assertIn("Jul 28", self.html)
+        self.assertEqual(self.html.count('class="cycle-dot"'), 8)
+        self.assertIn("faster than 8 weeks ago", self.html)
+        self.assertIn("6 of 12 over 24h", self.html)
+
+    def test_pr_cycle_panel_is_omitted_when_there_are_no_teams(self):
+        html = render_html([], AS_OF)
+        self.assertNotIn('id="pr-cycle-time"', html)
+        self.assertNotIn("Median hours", html)
+
+    def test_pr_cycle_chart_stays_self_contained(self):
+        self.assertIn("<svg ", self.html)
+        self.assertNotIn("xmlns=", self.html)
 
 
 class TestEscaping(unittest.TestCase):

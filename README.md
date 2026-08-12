@@ -38,15 +38,16 @@ python3 main.py --serve --host 0.0.0.0       # reachable from your network
 python3 main.py --serve --org Acrobat        # scope the dashboard to one org
 ```
 
-The dashboard shows fleet KPI cards, a "needs attention" panel detailing every
-at-risk team and its signals, and per-org sections with a card per team carrying
-the total score, a breakdown bar for each of the three components, and the
-underlying metrics.
+The dashboard shows fleet KPI cards, a PR cycle time panel (median hours from
+opened to merged, with an 8-week trend), a "needs attention" panel detailing
+every at-risk team and its signals, and per-org sections with a card per team
+carrying the total score, a breakdown bar for each of the three components, and
+the underlying metrics.
 
 It is served by the standard library's `http.server`, and the page is a single
 self-contained document: styles are inlined and there are no external scripts,
 fonts, or images, so it renders identically offline. Visual elements are plain
-CSS bars rather than a charting library.
+CSS bars and an inline SVG trend line rather than a charting library.
 
 | Route | Response |
 | --- | --- |
@@ -123,6 +124,11 @@ orgs. It is synthetic sample data, not a real export.
 All seven fields are required on every record. `last_active_date` must be
 `YYYY-MM-DD`; the three count fields must be non-negative integers. A malformed
 record raises an error naming the offending team and field.
+
+`pr_cycle_weeks` is optional: an oldest-first array of weekly PR cycle hours
+used by the dashboard trend. When present, the last value should match
+`avg_pr_cycle_time_hours`. The current median is always taken from
+`avg_pr_cycle_time_hours` across the teams in view.
 
 Because `last_active_date` values in the sample file are fixed, the recency
 component will drift as real time passes and more teams will drift into

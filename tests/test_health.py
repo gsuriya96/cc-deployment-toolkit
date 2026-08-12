@@ -24,10 +24,12 @@ from health import (  # noqa: E402
     classify,
     evaluate,
     load_teams,
+    median,
     score_activation,
     score_recency,
     score_team,
     score_usage,
+    summarize_pr_cycle,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -286,6 +288,69 @@ class TestLoadTeams(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             self._load_payload("{not json")
         self.assertIn("not valid JSON", str(ctx.exception))
+
+    def test_sample_pr_cycle_weeks_end_at_the_current_average(self):
+        for team in load_teams(SAMPLE_DATA):
+            self.assertEqual(len(team.pr_cycle_weeks), 8, team.team_name)
+            self.assertAlmostEqual(
+                team.pr_cycle_weeks[-1],
+                team.avg_pr_cycle_time_hours,
+                msg=team.team_name,
+            )
+
+    def test_pr_cycle_weeks_must_be_numbers(self):
+        record = {
+            "team_name": "Broken",
+            "org": "Photoshop",
+            "engineers_count": 4,
+            "cursor_seats_active": 2,
+            "weekly_agent_runs": 10,
+            "avg_pr_cycle_time_hours": 20.0,
+            "pr_cycle_weeks": [20, "slow"],
+            "last_active_date": "2026-07-28",
+        }
+        with self.assertRaises(ValueError) as ctx:
+            self._load_payload({"teams": [record]})
+        self.assertIn("pr_cycle_weeks", str(ctx.exception))
+
+
+class TestPrCycleSummary(unittest.TestCase):
+    def test_median_odd_even_and_empty(self):
+        self.assertEqual(median([]), 0.0)
+        self.assertEqual(median([3.0]), 3.0)
+        self.assertEqual(median([1.0, 3.0, 2.0]), 2.0)
+        self.assertEqual(median([1.0, 2.0, 3.0, 4.0]), 2.5)
+
+    def test_sample_fleet_median_and_eight_week_trend(self):
+        results = evaluate(load_teams(SAMPLE_DATA), AS_OF)
+        summary = summarize_pr_cycle(results, AS_OF)
+        self.assertAlmostEqual(summary.median_hours, 25.6)
+        self.assertEqual(summary.target_hours, 24.0)
+        self.assertEqual(summary.team_count, 12)
+        self.assertEqual(summary.above_target, 6)
+        self.assertEqual(len(summary.trend), 8)
+        self.assertEqual(summary.trend[0].week_ending, date(2026, 6, 9))
+        self.assertEqual(summary.trend[-1].week_ending, AS_OF)
+        self.assertAlmostEqual(summary.trend[-1].median_hours, summary.median_hours)
+        self.assertAlmostEqual(summary.trend[0].median_hours, 28.3)
+        self.assertLess(summary.delta_hours, 0)
+
+    def test_org_subset_uses_that_orgs_median(self):
+        photoshop = [
+            item
+            for item in evaluate(load_teams(SAMPLE_DATA), AS_OF)
+            if item.team.org == "Photoshop"
+        ]
+        summary = summarize_pr_cycle(photoshop, AS_OF)
+        self.assertEqual(summary.team_count, 3)
+        self.assertAlmostEqual(summary.median_hours, 21.5)
+
+    def test_missing_history_is_a_single_current_point(self):
+        team = make_team(avg_pr_cycle_time_hours=19.0)
+        summary = summarize_pr_cycle([score_team(team, AS_OF)], AS_OF)
+        self.assertAlmostEqual(summary.median_hours, 19.0)
+        self.assertEqual(len(summary.trend), 1)
+        self.assertIsNone(summary.delta_hours)
 
 
 if __name__ == "__main__":
