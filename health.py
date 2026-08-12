@@ -11,10 +11,10 @@ from __future__ import annotations
 import csv
 import json
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # --- Scoring model -----------------------------------------------------------
 # Weights sum to 1.0. Adjust here to retune the model.
@@ -46,6 +46,7 @@ LOW_ACTIVATION_RATE = 0.60
 LOW_RUNS_PER_SEAT = 12.0
 STALE_DAYS = 7
 PR_CYCLE_TARGET_HOURS = 24.0
+CYCLE_TREND_WEEKS = 8
 
 REQUIRED_INT_FIELDS = ("engineers_count", "cursor_seats_active", "weekly_agent_runs")
 
@@ -74,6 +75,7 @@ class Team:
     weekly_agent_runs: int
     avg_pr_cycle_time_hours: float
     last_active_date: date
+    pr_cycle_weeks: Tuple[float, ...] = ()
 
     @property
     def seat_activation_rate(self) -> float:
@@ -269,6 +271,96 @@ def summarize(results: Sequence[TeamHealth]) -> FleetSummary:
     )
 
 
+def median(values: Sequence[float]) -> float:
+    """Statistical median. Even-sized samples average the two central values."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    count = len(ordered)
+    middle = count // 2
+    if count % 2:
+        return float(ordered[middle])
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+def team_cycle_series(team: Team) -> Tuple[float, ...]:
+    """Last up to ``CYCLE_TREND_WEEKS`` of PR cycle hours, oldest first.
+
+    The current snapshot value is always the latest point. If ``pr_cycle_weeks``
+    already ends at that value it is treated as the full series; otherwise it is
+    treated as prior weeks and the current value is appended.
+    """
+    current = float(team.avg_pr_cycle_time_hours)
+    prior = team.pr_cycle_weeks
+    if not prior:
+        return (current,)
+    if abs(prior[-1] - current) < 1e-9:
+        series = prior
+    else:
+        series = prior + (current,)
+    return series[-CYCLE_TREND_WEEKS:]
+
+
+@dataclass(frozen=True)
+class PrCyclePoint:
+    """One week of fleet-wide median PR cycle time."""
+
+    week_ending: date
+    median_hours: float
+    sample_size: int
+
+
+@dataclass(frozen=True)
+class PrCycleSummary:
+    """Fleet PR cycle time: current median and the trailing weekly trend."""
+
+    median_hours: float
+    target_hours: float
+    team_count: int
+    above_target: int
+    trend: Tuple[PrCyclePoint, ...]
+
+    @property
+    def delta_hours(self) -> Optional[float]:
+        """Latest median minus the oldest point in the trend, if a trend exists."""
+        if len(self.trend) < 2:
+            return None
+        return self.trend[-1].median_hours - self.trend[0].median_hours
+
+
+def summarize_pr_cycle(
+    results: Sequence[TeamHealth], as_of: date
+) -> PrCycleSummary:
+    """Median hours from PR opened to merged, plus the last eight weeks."""
+    hours = [item.team.avg_pr_cycle_time_hours for item in results]
+    series_list = [team_cycle_series(item.team) for item in results]
+    depth = min(
+        CYCLE_TREND_WEEKS,
+        max((len(series) for series in series_list), default=0),
+    )
+
+    trend: List[PrCyclePoint] = []
+    for offset in range(depth, 0, -1):
+        values = [
+            series[-offset] for series in series_list if len(series) >= offset
+        ]
+        trend.append(
+            PrCyclePoint(
+                week_ending=as_of - timedelta(weeks=offset - 1),
+                median_hours=median(values),
+                sample_size=len(values),
+            )
+        )
+
+    return PrCycleSummary(
+        median_hours=median(hours) if hours else 0.0,
+        target_hours=PR_CYCLE_TARGET_HOURS,
+        team_count=len(results),
+        above_target=sum(1 for value in hours if value > PR_CYCLE_TARGET_HOURS),
+        trend=tuple(trend),
+    )
+
+
 def group_by_org(results: Sequence[TeamHealth]) -> Dict[str, List[TeamHealth]]:
     """Group results by org, orgs ordered by mean score and teams by score."""
     grouped: Dict[str, List[TeamHealth]] = {}
@@ -313,6 +405,35 @@ def _require(record: Dict[str, Any], key: str, where: str) -> Any:
     if key not in record:
         raise ValueError("{}: missing required field '{}'".format(where, key))
     return record[key]
+
+
+def _parse_pr_cycle_weeks(record: Dict[str, Any], where: str) -> Tuple[float, ...]:
+    """Optional trailing weekly PR cycle hours, oldest first."""
+    raw = record.get("pr_cycle_weeks")
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(
+            "{}: field 'pr_cycle_weeks' must be a non-empty array of numbers".format(
+                where
+            )
+        )
+    weeks: List[float] = []
+    for index, item in enumerate(raw):
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError(
+                "{}: field 'pr_cycle_weeks' entry {} must be a number, got {!r}".format(
+                    where, index, item
+                )
+            )
+        if item < 0:
+            raise ValueError(
+                "{}: field 'pr_cycle_weeks' entry {} must not be negative, got {}".format(
+                    where, index, item
+                )
+            )
+        weeks.append(float(item))
+    return tuple(weeks)
 
 
 def _parse_team(record: Dict[str, Any], where: str) -> Team:
@@ -363,6 +484,7 @@ def _parse_team(record: Dict[str, Any], where: str) -> Team:
         weekly_agent_runs=values["weekly_agent_runs"],
         avg_pr_cycle_time_hours=float(cycle_time),
         last_active_date=last_active,
+        pr_cycle_weeks=_parse_pr_cycle_weeks(record, where),
     )
 
 
