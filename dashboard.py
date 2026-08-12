@@ -10,10 +10,11 @@ from __future__ import annotations
 import html
 import json
 from datetime import date, datetime
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import List, Optional, Sequence
-from urllib.parse import urlparse
+from typing import List, Mapping, Optional, Sequence, Tuple
+from urllib.parse import parse_qs, urlparse
 
 import health
 from health import (
@@ -31,9 +32,62 @@ from health import (
 PAGE_TITLE = "Cursor Adoption Health"
 SUBTITLE = "Creative Cloud engineering teams"
 
+THEME_COOKIE = "theme"
+THEME_DARK = "dark"
+THEME_LIGHT = "light"
+DEFAULT_THEME = THEME_DARK
+THEME_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
+
+
+def parse_theme(value: Optional[str]) -> str:
+    """Return ``dark`` or ``light``; unknown values fall back to the default."""
+    if value is None:
+        return DEFAULT_THEME
+    normalized = value.strip().lower()
+    if normalized in (THEME_LIGHT, "light-mode", "off", "0", "false"):
+        return THEME_LIGHT
+    if normalized in (THEME_DARK, "dark-mode", "on", "1", "true"):
+        return THEME_DARK
+    return DEFAULT_THEME
+
+
+def theme_from_cookie_header(header: Optional[str]) -> str:
+    """Read the theme preference out of a Cookie header."""
+    if not header:
+        return DEFAULT_THEME
+    cookie = SimpleCookie()
+    try:
+        cookie.load(header)
+    except (CookieError, ValueError):
+        return DEFAULT_THEME
+    if THEME_COOKIE not in cookie:
+        return DEFAULT_THEME
+    return parse_theme(cookie[THEME_COOKIE].value)
+
+
+def theme_cookie_header(theme: str) -> str:
+    """Build a Set-Cookie value that persists the theme for a year."""
+    cookie = SimpleCookie()
+    cookie[THEME_COOKIE] = parse_theme(theme)
+    morsel = cookie[THEME_COOKIE]
+    morsel["path"] = "/"
+    morsel["max-age"] = str(THEME_COOKIE_MAX_AGE)
+    morsel["samesite"] = "Lax"
+    return morsel.OutputString()
+
+
+def theme_from_form(fields: Mapping[str, Sequence[str]]) -> str:
+    """Checkbox is present when dark mode is on; absent means light."""
+    values = fields.get("dark_mode") or []
+    if not values:
+        return THEME_LIGHT
+    return parse_theme(values[0])
+
+
 # Kept out of any ``.format`` call so the CSS braces need no escaping.
 CSS = """
-:root {
+:root,
+html.theme-dark {
   --bg: #0d1117;
   --panel: #161b22;
   --panel-2: #1c2129;
@@ -44,6 +98,22 @@ CSS = """
   --healthy: #3fb950;
   --watch: #d29922;
   --at-risk: #f85149;
+  --bar-track: rgba(255, 255, 255, 0.08);
+  color-scheme: dark;
+}
+html.theme-light {
+  --bg: #ffffff;
+  --panel: #f6f8fa;
+  --panel-2: #ffffff;
+  --border: #d0d7de;
+  --text: #1f2328;
+  --muted: #656d76;
+  --accent: #0969da;
+  --healthy: #1a7f37;
+  --watch: #9a6700;
+  --at-risk: #cf222e;
+  --bar-track: rgba(31, 35, 40, 0.12);
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 body {
@@ -87,7 +157,71 @@ h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em
 }
 .kpi .foot { color: var(--muted); font-size: 12px; margin-top: 4px; }
 
-.bar { background: rgba(255, 255, 255, 0.08); border-radius: 999px; height: 8px; overflow: hidden; }
+header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.nav { display: flex; gap: 16px; font-size: 13px; padding-top: 4px; }
+.nav a[aria-current="page"] {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.settings-form { display: grid; gap: 14px; max-width: 420px; }
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  width: fit-content;
+}
+.toggle input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 44px;
+  height: 24px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--border);
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.toggle input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+}
+.toggle input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+.toggle input[type="checkbox"]:checked::after {
+  left: 23px;
+}
+.settings-form button {
+  justify-self: start;
+  background: var(--accent);
+  color: #fff;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bar { background: var(--bar-track); border-radius: 999px; height: 8px; overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .bar.sm { height: 5px; }
 .kpi .bar { margin-top: 10px; }
@@ -187,6 +321,63 @@ footer code { color: var(--text); }
 
 def _esc(value: object) -> str:
     return html.escape(str(value), quote=True)
+
+
+def _nav(current_path: str) -> str:
+    items = (("/", "Dashboard"), ("/settings", "Settings"))
+    links = []
+    for href, label in items:
+        if href == current_path:
+            links.append(
+                '<a href="{}" aria-current="page">{}</a>'.format(href, _esc(label))
+            )
+        else:
+            links.append('<a href="{}">{}</a>'.format(href, _esc(label)))
+    return '<nav class="nav">{}</nav>'.format("".join(links))
+
+
+def _header(heading: str, subtitle_html: str, current_path: str) -> str:
+    sub = '<div class="sub">{}</div>'.format(subtitle_html) if subtitle_html else ""
+    return (
+        "<header><div><h1>{}</h1>{}</div>{}</header>".format(
+            _esc(heading), sub, _nav(current_path)
+        )
+    )
+
+
+def _document(
+    title: str,
+    body_inner: str,
+    theme: str = DEFAULT_THEME,
+    current_path: str = "/",
+    heading: Optional[str] = None,
+    subtitle_html: str = "",
+) -> str:
+    theme = parse_theme(theme)
+    if heading is None:
+        heading = PAGE_TITLE
+    return "\n".join(
+        [
+            "<!DOCTYPE html>",
+            '<html lang="en" class="theme-{}">'.format(theme),
+            "<head>",
+            '<meta charset="utf-8">',
+            '<meta name="viewport" content="width=device-width, initial-scale=1">',
+            "<title>{}</title>".format(_esc(title)),
+            "<style>",
+            CSS,
+            "</style>",
+            "</head>",
+            "<body>",
+            '<div class="wrap">',
+            _header(heading, subtitle_html, current_path),
+            body_inner,
+            "</div>",
+            "</body>",
+            "</html>",
+            "",
+        ]
+    )
 
 
 def _status_class(status: HealthStatus) -> str:
@@ -419,7 +610,10 @@ def _render_orgs(results: Sequence[TeamHealth]) -> str:
 
 
 def render_html(
-    results: Sequence[TeamHealth], as_of: date, data_path: Optional[Path] = None
+    results: Sequence[TeamHealth],
+    as_of: date,
+    data_path: Optional[Path] = None,
+    theme: str = DEFAULT_THEME,
 ) -> str:
     """Build the complete dashboard page as a single self-contained document."""
     if results:
@@ -450,61 +644,60 @@ def render_html(
         )
     )
 
-    return "\n".join(
-        [
-            "<!DOCTYPE html>",
-            '<html lang="en">',
-            "<head>",
-            '<meta charset="utf-8">',
-            '<meta name="viewport" content="width=device-width, initial-scale=1">',
-            "<title>{} - {}</title>".format(_esc(PAGE_TITLE), _esc(SUBTITLE)),
-            "<style>",
-            CSS,
-            "</style>",
-            "</head>",
-            "<body>",
-            '<div class="wrap">',
-            "<header>",
-            "<h1>{}</h1>".format(_esc(PAGE_TITLE)),
-            '<div class="sub">{} &middot; reference date <b>{}</b></div>'.format(
-                _esc(SUBTITLE), _esc(as_of.isoformat())
-            ),
-            "</header>",
-            body,
-            footer,
-            "</div>",
-            "</body>",
-            "</html>",
-            "",
-        ]
+    return _document(
+        title="{} - {}".format(PAGE_TITLE, SUBTITLE),
+        body_inner=body + footer,
+        theme=theme,
+        current_path="/",
+        heading=PAGE_TITLE,
+        subtitle_html="{} &middot; reference date <b>{}</b>".format(
+            _esc(SUBTITLE), _esc(as_of.isoformat())
+        ),
     )
 
 
-def render_error_page(message: str) -> str:
+def render_error_page(message: str, theme: str = DEFAULT_THEME) -> str:
     """Surface a data problem in the browser instead of a blank 500."""
-    return "\n".join(
-        [
-            "<!DOCTYPE html>",
-            '<html lang="en">',
-            "<head>",
-            '<meta charset="utf-8">',
-            "<title>Data error - {}</title>".format(_esc(PAGE_TITLE)),
-            "<style>",
-            CSS,
-            "</style>",
-            "</head>",
-            "<body>",
-            '<div class="wrap">',
-            "<h1>Could not load the snapshot</h1>",
-            '<section class="panel alert"><h2>Data error</h2>'
-            "<p>{}</p>".format(_esc(message)),
-            '<p class="empty">Fix the snapshot file and reload this page.</p>'
-            "</section>",
-            "</div>",
-            "</body>",
-            "</html>",
-            "",
-        ]
+    body = (
+        '<section class="panel alert"><h2>Data error</h2>'
+        "<p>{}</p>".format(_esc(message))
+        + '<p class="empty">Fix the snapshot file and reload this page.</p>'
+        "</section>"
+    )
+    return _document(
+        title="Data error - {}".format(PAGE_TITLE),
+        body_inner=body,
+        theme=theme,
+        current_path="/",
+        heading="Could not load the snapshot",
+    )
+
+
+def render_settings_page(theme: str = DEFAULT_THEME) -> str:
+    """Preferences page, including the dark-mode toggle."""
+    theme = parse_theme(theme)
+    checked = " checked" if theme == THEME_DARK else ""
+    body = (
+        '<section class="panel">'
+        "<h2>Appearance</h2>"
+        '<form method="post" action="/settings" class="settings-form">'
+        '<label class="toggle" for="dark-mode">'
+        '<input type="checkbox" id="dark-mode" name="dark_mode" value="on"{}>'
+        "<span>Dark mode</span>"
+        "</label>"
+        '<p class="empty">Use the dark palette across the dashboard. '
+        "Turn this off for a light background.</p>"
+        '<button type="submit">Save</button>'
+        "</form>"
+        "</section>"
+    ).format(checked)
+    return _document(
+        title="Settings - {}".format(PAGE_TITLE),
+        body_inner=body,
+        theme=theme,
+        current_path="/settings",
+        heading="Settings",
+        subtitle_html=_esc("Dashboard preferences"),
     )
 
 
@@ -533,21 +726,49 @@ class DashboardHandler(BaseHTTPRequestHandler):
             teams = filter_by_org(teams, self.org)
         return evaluate(teams, self._as_of())
 
-    def _respond(self, status: int, body: str, content_type: str) -> None:
+    def _theme(self) -> str:
+        return theme_from_cookie_header(self.headers.get("Cookie"))
+
+    def _read_body(self, max_bytes: int = 4096) -> str:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return ""
+        return self.rfile.read(min(length, max_bytes)).decode(
+            "utf-8", errors="replace"
+        )
+
+    def _respond(
+        self,
+        status: int,
+        body: str,
+        content_type: str,
+        extra_headers: Optional[Sequence[Tuple[str, str]]] = None,
+    ) -> None:
         payload = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "{}; charset=utf-8".format(content_type))
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for name, value in extra_headers:
+                self.send_header(name, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(payload)
 
     def do_GET(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
         route = urlparse(self.path).path.rstrip("/") or "/"
+        theme = self._theme()
 
         if route == "/healthz":
             self._respond(200, "ok\n", "text/plain")
+            return
+
+        if route == "/settings":
+            self._respond(200, render_settings_page(theme), "text/html")
             return
 
         if route not in ("/", "/api/teams"):
@@ -563,7 +784,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     500, json.dumps({"error": message}, indent=2), "application/json"
                 )
             else:
-                self._respond(500, render_error_page(message), "text/html")
+                self._respond(500, render_error_page(message, theme), "text/html")
             return
 
         if route == "/api/teams":
@@ -581,9 +802,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
         else:
             self._respond(
                 200,
-                render_html(results, self._as_of(), self.data_path),
+                render_html(results, self._as_of(), self.data_path, theme=theme),
                 "text/html",
             )
+
+    def do_POST(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
+        route = urlparse(self.path).path.rstrip("/") or "/"
+        if route != "/settings":
+            self._respond(404, "not found\n", "text/plain")
+            return
+
+        fields = parse_qs(self._read_body(), keep_blank_values=True)
+        theme = theme_from_form(fields)
+        self._respond(
+            303,
+            "",
+            "text/plain",
+            extra_headers=(
+                ("Location", "/settings"),
+                ("Set-Cookie", theme_cookie_header(theme)),
+            ),
+        )
 
     def do_HEAD(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
         self.do_GET()
@@ -621,6 +860,7 @@ def serve(
     print("  as of: {}".format(as_of.isoformat() if as_of else "today, per request"))
     print("  url:   http://{}:{}/".format(bound_host, bound_port))
     print("  api:   http://{}:{}/api/teams".format(bound_host, bound_port))
+    print("  settings: http://{}:{}/settings".format(bound_host, bound_port))
     print("Press Ctrl+C to stop.")
 
     try:
